@@ -1,5 +1,5 @@
 import express from 'express';
-import { getBranches, createBranch } from '../controllers/branchController.js';
+import { getBranches, createBranch, updateBranch } from '../controllers/branchController.js';
 
 const router = express.Router();
 
@@ -9,4 +9,7 @@ router.get('/', getBranches);
 // POST /api/v1/branches - Register a new branch and generate API Key
 router.post('/', createBranch);
 
-export default router; 
+// PATCH /api/v1/branches/:id - Update branch settings (e.g. Jira project routing)
+router.patch('/:id', updateBranch);
+
+export default router;

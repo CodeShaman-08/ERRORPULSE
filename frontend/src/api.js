@@ -22,4 +22,34 @@ export const updateStatus = async (id, status) => {
   return response.data;
 };
 
+export const assignIssue = async (id, assigneeId) => {
+  const response = await API.patch(`/issues/${id}/assignee`, { assigneeId });
+  return response.data;
+};
+
+export const retryJiraSync = async (id) => {
+  const response = await API.post(`/issues/${id}/jira/retry`);
+  return response.data;
+};
+
+export const fetchDevelopers = async () => {
+  const response = await API.get('/developers');
+  return response.data;
+};
+
+export const createDeveloper = async (developer) => {
+  const response = await API.post('/developers', developer);
+  return response.data;
+};
+
+export const updateDeveloper = async (id, developer) => {
+  const response = await API.patch(`/developers/${id}`, developer);
+  return response.data;
+};
+
+export const deleteDeveloper = async (id) => {
+  const response = await API.delete(`/developers/${id}`);
+  return response.data;
+};
+
 export default API;

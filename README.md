@@ -9,6 +9,8 @@ or `RESOLVED`.
 
 Think of it as a lightweight, self-hosted alternative to Sentry for small teams.
 
+> Repository: <https://github.com/CodeShaman-08/ERRORPULSE>
+
 ---
 
 ## Table of contents
@@ -19,6 +21,7 @@ Think of it as a lightweight, self-hosted alternative to Sentry for small teams.
 - [Project structure](#project-structure)
 - [Getting started](#getting-started)
 - [SDK integration](#sdk-integration)
+- [Jira integration](#jira-integration)
 - [API reference](#api-reference)
 - [How error grouping works](#how-error-grouping-works)
 - [Real-time events](#real-time-events)
@@ -75,8 +78,10 @@ Think of it as a lightweight, self-hosted alternative to Sentry for small teams.
 - **Real-time dashboard** – Socket.IO pushes new errors and status changes instantly
 - **Analytics** – totals by status, total crash events, and top 5 failing routes
 - **Search, status filters, and pagination** on the issue list
-- **Graceful dashboard UX** – loading skeletons, empty states, error banners, keyboard `Esc`
-  to close the issue drawer, copy stack trace
+- **Developer assignment + Jira sync** – assign an issue to a developer in the dashboard and
+  ErrorPulse creates/updates a Jira ticket for them automatically
+- **Plain, fast dashboard** – a light internal-tool UI with loading and empty states, error
+  banners, keyboard `Esc` to close the issue drawer, and one-click stack-trace copy
 
 ---
 
@@ -101,16 +106,24 @@ errorpulse/
 │   ├── config/db.js              # MongoDB connection
 │   ├── controllers/
 │   │   ├── ingestController.js   # Error ingestion + grouping
-│   │   ├── issueController.js    # List / detail / status updates
+│   │   ├── issueController.js    # List / detail / status / assignment
 │   │   ├── branchController.js   # Project registration + API keys
+│   │   ├── developerController.js# Developers + Jira account IDs
 │   │   └── analyticsController.js# Dashboard stats + top routes
 │   ├── models/
-│   │   ├── issue.model.js        # Grouped issue
+│   │   ├── issue.model.js        # Grouped issue + assignee/Jira state
 │   │   ├── errorevent.model.js   # Single occurrence
-│   │   └── branch.model.js       # App/project + API key
+│   │   ├── branch.model.js       # App/project + API key + Jira routing
+│   │   └── developer.model.js    # Assignable developer
+│   ├── services/
+│   │   ├── jiraService.js        # Jira REST client + ADF builders
+│   │   └── jiraSyncService.js    # Durable outbox worker with retries
+│   ├── config/
+│   │   └── jira.js               # Jira env configuration
 │   ├── routes/                   # Express routers
 │   └── utils/fingerprint.js      # MD5 fingerprint generator
 ├── SDK/index.js                  # Client SDK for Node/Express apps
+├── test/jiraService.test.js      # Jira client + ADF tests (`npm test`)
 └── frontend/                     # React dashboard (Vite)
 ```
 
@@ -136,6 +149,14 @@ Edit `.env`:
 ```env
 MONGO_URI=mongodb+srv://<user>:<password>@<cluster>/errorpulse
 PORT=2000
+
+# Optional — enable Jira assignment
+JIRA_BASE_URL=https://your-domain.atlassian.net
+JIRA_EMAIL=you@company.com
+JIRA_API_TOKEN=your-api-token
+JIRA_AUTH_TYPE=basic
+JIRA_PROJECT_KEY=ENG
+JIRA_ISSUE_TYPE=Bug
 ```
 
 Then start the API:
@@ -222,6 +243,98 @@ await pulse.captureException(new Error('Manual report'), {
 
 ---
 
+## Jira integration
+
+ErrorPulse can push an issue into Jira **the moment a developer assigns it in the dashboard**.
+Assignment is a manual action, so Jira is only touched when you choose an owner.
+
+### How it works
+
+1. A developer opens an issue and picks an assignee.
+2. `PATCH /api/v1/issues/:id/assignee` writes the assignee and queues a Jira sync.
+3. A durable, database-backed worker calls Jira:
+   - **First assignment** → creates a Jira issue, assigns it to the developer, and stores the
+     ticket key/URL on the ErrorPulse issue.
+   - **Re-assignment** → updates the existing Jira ticket's assignee instead of creating a
+     duplicate.
+4. The dashboard shows the Jira key, a link, and the sync status (`Syncing`, `Synced`,
+   `Failed` with a Retry button).
+
+The worker is intentionally asynchronous: a slow or unavailable Jira never blocks error
+ingestion or dashboard requests. State lives in MongoDB, so retries survive restarts. Failed
+jobs retry with exponential backoff up to `JIRA_MAX_ATTEMPTS` (default 5), and atomic claims
+prevent two workers from creating duplicate tickets.
+
+### 1. Configure credentials
+
+```env
+JIRA_BASE_URL=https://your-domain.atlassian.net   # Jira Server: https://jira.company.com
+JIRA_EMAIL=you@company.com
+JIRA_API_TOKEN=your-api-token
+JIRA_AUTH_TYPE=basic                               # bearer for Jira Server personal access tokens
+JIRA_API_VERSION=3                                 # 2 for Jira Server/Data Center
+JIRA_PROJECT_KEY=ENG                               # fallback if a branch has no project key
+JIRA_ISSUE_TYPE=Bug
+JIRA_SYNC_INTERVAL_MS=15000
+JIRA_MAX_ATTEMPTS=5
+```
+
+For Jira Cloud, create an API token at <https://id.atlassian.com/manage-profile/security/api-tokens>.
+For Jira Server/Data Center, set `JIRA_API_VERSION=2` and either use `JIRA_AUTH_TYPE=basic`
+with username + password, or `JIRA_AUTH_TYPE=bearer` with a personal access token.
+
+### 2. Route a project to a Jira project (optional)
+
+```bash
+curl -X POST http://localhost:2000/api/v1/branches \
+  -H "Content-Type: application/json" \
+  -d '{"branchName":"my-api","environment":"production","jiraProjectKey":"ENG","jiraIssueType":"Bug"}'
+```
+
+You can also update an existing branch:
+
+```bash
+curl -X PATCH http://localhost:2000/api/v1/branches/<branchId> \
+  -H "Content-Type: application/json" \
+  -d '{"jiraProjectKey":"ENG"}'
+```
+
+If a branch has no project key, `JIRA_PROJECT_KEY` is used.
+
+### 3. Add developers
+
+```bash
+curl -X POST http://localhost:2000/api/v1/developers \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Ada Lovelace","email":"ada@company.com","jiraAccountId":"5b10ac8d82e05b22cc7d4ef5"}'
+```
+
+`jiraAccountId` is required for Jira Cloud assignment. Find it in Jira under your profile →
+**Account settings**, or via `GET /rest/api/3/users/search`. Jira Server/Data Center uses the
+username instead.
+
+### 4. Assign an issue
+
+Use the **Assigned developer** dropdown in the issue drawer, or:
+
+```bash
+curl -X PATCH http://localhost:2000/api/v1/issues/<issueId>/assignee \
+  -H "Content-Type: application/json" \
+  -d '{"assigneeId":"<developerId>"}'
+```
+
+Send `{ "assigneeId": null }` to unassign. If a sync fails, retry it with:
+
+```bash
+curl -X POST http://localhost:2000/api/v1/issues/<issueId>/jira/retry
+```
+
+> Jira Cloud API v3 requires rich-text descriptions in Atlassian Document Format (ADF);
+> ErrorPulse builds that automatically and includes the route, occurrence count, timestamps,
+> stack trace, and a link back to the dashboard. Jira Server uses plain text (`JIRA_API_VERSION=2`).
+
+---
+
 ## API reference
 
 Base URL: `http://localhost:2000/api/v1`
@@ -232,8 +345,15 @@ Base URL: `http://localhost:2000/api/v1`
 | `GET`   | `/issues`                 | List issues. Query: `status`, `page`, `limit` (default 20). |
 | `GET`   | `/issues/:id`             | Issue detail + 50 most recent events.                    |
 | `PATCH` | `/issues/:id/status`      | Body `{ "status": "UNRESOLVED" \| "IN_PROGRESS" \| "RESOLVED" }` |
+| `PATCH` | `/issues/:id/assignee`    | Body `{ "assigneeId": "<developerId>" \| null }` → syncs to Jira. |
+| `POST`  | `/issues/:id/jira/retry`  | Retry a failed Jira sync.                                |
 | `GET`   | `/branches`               | List registered apps (includes API keys).                |
-| `POST`  | `/branches`               | Body `{ "branchName", "environment" }` → creates API key. |
+| `POST`  | `/branches`               | Body `{ "branchName", "environment", "jiraProjectKey", "jiraIssueType" }` → creates API key. |
+| `PATCH` | `/branches/:id`           | Update branch settings (environment, Jira project routing). |
+| `GET`   | `/developers`             | List assignable developers.                              |
+| `POST`  | `/developers`             | Body `{ "name", "email", "jiraAccountId" }`.             |
+| `PATCH` | `/developers/:id`         | Update a developer.                                      |
+| `DELETE`| `/developers/:id`         | Remove a developer and unassign their issues.            |
 | `GET`   | `/analytics/stats`        | Total / unresolved / in-progress / resolved / events.    |
 | `GET`   | `/analytics/top-routes`   | Top 5 routes by crash count.                             |
 | `GET`   | `/health`                 | Liveness probe (outside `/api/v1`).                      |
@@ -277,17 +397,25 @@ The server joins every socket to the `developers-room` room.
 | `new_error_event`      | First occurrence of an issue       | `{ issueId, title, count, status, lastSeen, … }`   |
 | `issue_updated`        | A repeat occurrence                | Same shape                                         |
 | `issue_status_changed` | Status updated (REST or socket)    | `{ issueId, status }`                              |
+| `issue_assigned`       | Assignee changed                   | `{ issueId, assigneeId, jiraSyncStatus }`          |
+| `issue_jira_synced`    | Jira create/update finished        | `{ issueId, jiraSyncStatus, jiraIssueKey, … }`     |
 
-The dashboard listens to all three and refetches the issue list.
+The dashboard listens for all of these: issue events trigger a refetch, while assignment and
+Jira events patch the affected issue in place so the drawer stays open and up to date.
 
 ---
 
 ## Data model
 
-**branch** – `branchName`, `apiKey` (unique), `environment` (`development` / `staging` / `production`)
+**branch** – `branchName`, `apiKey` (unique), `environment` (`development` / `staging` /
+`production`), `jiraProjectKey`, `jiraIssueType`
 
-**issue** – `fingerprint` (unique), `title`, `stackTrace`, `count`, `status`, `firstSeen`,
-`lastSeen`, timestamps
+**developer** – `name`, `email` (unique), `jiraAccountId` (Jira Cloud account ID or Jira Server
+username)
+
+**issue** – `fingerprint` (unique), `branchId`, `title`, `stackTrace`, `count`, `status`,
+`firstSeen`, `lastSeen`, `assigneeId`, `jiraIssueKey`, `jiraIssueUrl`, `jiraSyncStatus`,
+`jiraSyncAttempts`, `jiraNextAttemptAt`, `jiraLastError`, `jiraSyncedAt`, timestamps
 
 **errorevent** – `issueId`, `branchId`, `route`, `httpMethod`, `headers`, `userContext`,
 timestamps
@@ -303,6 +431,9 @@ timestamps
 - CORS is currently open (`cors()` / `origin: '*'`). Restrict it for production.
 - The ingest endpoint accepts client-supplied headers and user context. Redact secrets in the
   SDK's `beforeSend` before sending.
+- Jira credentials are read from environment variables only; `JIRA_API_TOKEN` is never stored
+  or returned by the API. The developer/assignment endpoints are also unauthenticated — protect
+  them before exposing the dashboard publicly.
 - If a database password was ever shared or committed, rotate it in MongoDB Atlas.
 
 ### Production checklist
@@ -318,11 +449,15 @@ timestamps
 ## Known limitations
 
 - No authentication or multi-tenancy yet; one deployment = one team.
-- Issue list page size is fixed by the `limit` query parameter (default 20, not hard-capped).
+- The dashboard loads the first 20 issues (the API default) and filters/searches them in the
+  browser; pagination controls are not wired into the UI yet.
 - No retention policy: `errorevent` documents grow forever, so add a TTL index for production.
 - `issue.status` is reset to `UNRESOLVED` whenever a new occurrence arrives, so a resolved
   issue reopens automatically if it happens again.
-- The dashboard has no test suite; `npm test` is a placeholder.
+- Tests currently cover the Jira client and ADF builders; API/database and dashboard tests are
+  still missing.
+- The Jira outbox is in-process and database-backed. Running multiple API instances is safe
+  (atomic claims prevent duplicate tickets), but a dedicated queue is a better fit at scale.
 
 ---
 

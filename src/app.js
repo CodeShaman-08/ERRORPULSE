@@ -4,6 +4,7 @@ import ingestRoute from './routes/ingestRoute.js';
 import issueRoute from './routes/issueRoute.js';
 import analyticsRoute from './routes/analyticsRoute.js';
 import branchRoute from './routes/branchRoute.js';
+import developerRoute from './routes/developerRoute.js';
 
 const app = express();
 
@@ -17,6 +18,7 @@ app.use('/api/v1', ingestRoute);
 app.use('/api/v1/issues', issueRoute);
 app.use('/api/v1/analytics', analyticsRoute);
 app.use('/api/v1/branches', branchRoute);
+app.use('/api/v1/developers', developerRoute);
 
 // Health Check
 app.get('/health', (req, res) => {

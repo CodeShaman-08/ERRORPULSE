@@ -17,6 +17,18 @@ const branchSchema = new mongoose.Schema({
         enum:['development','staging','production'],
         default:'production'
     },
+    // Optional per-project Jira routing. Falls back to JIRA_PROJECT_KEY.
+    jiraProjectKey:{
+        type:String,
+        trim:true,
+        uppercase:true,
+        default:null
+    },
+    jiraIssueType:{
+        type:String,
+        trim:true,
+        default:'Bug'
+    },
 },
 { timestamps: true }
 );

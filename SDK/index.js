@@ -1,8 +1,7 @@
 import axios from 'axios';
 
 class ErrorPulse {
-  constructor(config = {}) {
-    this.apiKey = config.apiKey || '';
+  constructor(config = {}) {  this.apiKey = config.apiKey || '';
     this.serverUrl = config.serverUrl || 'http://localhost:2000'; 
     this.environment = config.environment || process.env.NODE_ENV || 'development';
 
