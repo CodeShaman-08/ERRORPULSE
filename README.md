@@ -77,7 +77,7 @@ Think of it as a lightweight, self-hosted alternative to Sentry for small teams.
 - **Project / branch API keys** – each app (branch) gets its own `ep_…` key
 - **Real-time dashboard** – Socket.IO pushes new errors and status changes instantly
 - **Analytics** – totals by status, total crash events, and top 5 failing routes
-- **Search, status filters, and pagination** on the issue list
+- **Search and status filters** in the dashboard, with paginated issue listing in the API
 - **Developer assignment + Jira sync** – assign an issue to a developer in the dashboard and
   ErrorPulse creates/updates a Jira ticket for them automatically
 - **Plain, fast dashboard** – a light internal-tool UI with loading and empty states, error
@@ -103,7 +103,9 @@ errorpulse/
 ├── server.js                     # HTTP + Socket.IO server entry point
 ├── src/
 │   ├── app.js                    # Express app, route mounting, health check
-│   ├── config/db.js              # MongoDB connection
+│   ├── config/
+│   │   ├── db.js                 # MongoDB connection
+│   │   └── jira.js               # Jira env configuration
 │   ├── controllers/
 │   │   ├── ingestController.js   # Error ingestion + grouping
 │   │   ├── issueController.js    # List / detail / status / assignment
@@ -118,8 +120,6 @@ errorpulse/
 │   ├── services/
 │   │   ├── jiraService.js        # Jira REST client + ADF builders
 │   │   └── jiraSyncService.js    # Durable outbox worker with retries
-│   ├── config/
-│   │   └── jira.js               # Jira env configuration
 │   ├── routes/                   # Express routers
 │   └── utils/fingerprint.js      # MD5 fingerprint generator
 ├── SDK/index.js                  # Client SDK for Node/Express apps
